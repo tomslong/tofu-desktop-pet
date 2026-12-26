@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld("tofu", {
   dragStart: () => ipcRenderer.invoke("app:drag-start"),
   dragEnd: () => ipcRenderer.invoke("app:drag-end"),
   setIgnoreMouse: (ignore) => ipcRenderer.invoke("app:set-ignore-mouse", ignore),
+  reportPointer: (x, y) => ipcRenderer.send("app:pointer-move", x, y),
   setBubbleVisible: (visible) => ipcRenderer.invoke("app:bubble-visible", visible),
 
   onState: (callback) => subscribe("tofu:state", callback),

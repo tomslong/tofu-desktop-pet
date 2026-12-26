@@ -47,6 +47,7 @@ function browserPreviewBridge() {
     dragStart: noop,
     dragEnd: noop,
     setIgnoreMouse: noop,
+    reportPointer: () => {},
     setBubbleVisible: noop,
     onState: () => {},
     onAgent: () => {},
@@ -452,6 +453,19 @@ function endDrag() {
     audio.pop();
   }
 }
+
+// Forward pointer coordinates so the main process can drop click-through as
+// soon as the cursor enters the cat/dock instead of waiting for its poll.
+window.addEventListener(
+  "mousemove",
+  (event) => {
+    api.reportPointer(event.clientX, event.clientY);
+  },
+  { passive: true },
+);
+document.addEventListener("mouseleave", () => {
+  api.reportPointer(-1, -1);
+});
 
 els.stage.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 || ghost) return;

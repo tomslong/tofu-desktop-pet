@@ -705,12 +705,7 @@ function runDemo(kind) {
 // forwarded mousemove events is fragile on Windows, so a tiny cursor poll keeps
 // the cat, dock and visible bubble interactive while everything else passes
 // through to the desktop.
-function isCursorOverPet() {
-  if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) return false;
-  const point = screen.getCursorScreenPoint();
-  const bounds = petWin.getBounds();
-  const x = point.x - bounds.x;
-  const y = point.y - bounds.y;
+function isPointOverPet(x, y) {
   const size = clamp(store.get().prefs.size, PET_SCALE_MIN, PET_SCALE_MAX);
   // Mirrors the CSS stage geometry: the canvas is bottom-aligned at y=404,
   // 256px tall, and scaled from an origin 91% down its own height.
@@ -725,7 +720,15 @@ function isCursorOverPet() {
   return stage || dock || bubble;
 }
 
-function updateMouseIgnore(force = false) {
+function applyMouseIgnore(ignore, force = false) {
+  if (!petWin || petWin.isDestroyed()) return;
+  ignore = Boolean(ignore);
+  if (!force && ignore === lastIgnore) return;
+  lastIgnore = ignore;
+  petWin.setIgnoreMouseEvents(ignore, { forward: true });
+}
+
+function updateMouseIgnore(force = false, point = null, bounds = null) {
   if (!petWin || petWin.isDestroyed()) return;
   if (dragState) {
     if (lastIgnore !== false || force) {
@@ -734,15 +737,42 @@ function updateMouseIgnore(force = false) {
     }
     return;
   }
-  const ignore = Boolean(store.get().prefs.ghost) || !isCursorOverPet();
-  if (!force && ignore === lastIgnore) return;
-  lastIgnore = ignore;
-  petWin.setIgnoreMouseEvents(ignore, { forward: true });
+  let over = false;
+  if (petWin.isVisible()) {
+    point = point || screen.getCursorScreenPoint();
+    bounds = bounds || petWin.getBounds();
+    over = isPointOverPet(point.x - bounds.x, point.y - bounds.y);
+  }
+  applyMouseIgnore(Boolean(store.get().prefs.ghost) || !over, force);
+}
+
+// Cursor polling drives Windows click-through. Too slow a poll misses a press
+// that lands right after the cursor enters the cat; polling every few
+// milliseconds globally is wasteful, so poll fast only while the cursor is
+// near the pet window and slow it down elsewhere.
+const HIT_POLL_FAST_MS = 4;
+const HIT_POLL_SLOW_MS = 16;
+const HIT_NEAR_MARGIN = 80;
+
+function hitPollTick() {
+  if (!petWin || petWin.isDestroyed()) {
+    hitTimer = null;
+    return;
+  }
+  const point = screen.getCursorScreenPoint();
+  const bounds = petWin.getBounds();
+  updateMouseIgnore(false, point, bounds);
+  const near =
+    point.x >= bounds.x - HIT_NEAR_MARGIN &&
+    point.x <= bounds.x + bounds.width + HIT_NEAR_MARGIN &&
+    point.y >= bounds.y - HIT_NEAR_MARGIN &&
+    point.y <= bounds.y + bounds.height + HIT_NEAR_MARGIN;
+  hitTimer = setTimeout(hitPollTick, near ? HIT_POLL_FAST_MS : HIT_POLL_SLOW_MS);
 }
 
 function startHitPolling() {
-  clearInterval(hitTimer);
-  hitTimer = setInterval(() => updateMouseIgnore(), 70);
+  clearTimeout(hitTimer);
+  hitTimer = setTimeout(hitPollTick, HIT_POLL_SLOW_MS);
 }
 
 function defaultPetPosition(display = screen.getPrimaryDisplay()) {
@@ -852,7 +882,7 @@ function createPetWindow() {
   petWin.on("show", updateTray);
   petWin.on("closed", () => {
     petWin = null;
-    clearInterval(hitTimer);
+    clearTimeout(hitTimer);
     hitTimer = null;
     updateTray();
   });
@@ -1327,6 +1357,18 @@ function setupIpc() {
     return true;
   });
 
+  // Renderer-reported pointer coordinates remove the polling delay when the
+  // cursor crosses into the cat/dock: forwarded mousemoves arrive even while
+  // the window is click-through, so we can accept the following press.
+  ipcMain.on("app:pointer-move", (event, x, y) => {
+    if (!petWin || petWin.isDestroyed() || event.sender.id !== petWin.webContents.id) return;
+    if (dragState) return;
+    if (typeof x !== "number" || typeof y !== "number" || !Number.isFinite(x) || !Number.isFinite(y)) {
+      return;
+    }
+    applyMouseIgnore(Boolean(store.get().prefs.ghost) || !isPointOverPet(x, y));
+  });
+
   ipcMain.handle("app:bubble-visible", (event, visible) => {
     if (!isTrustedSender(event) || event.sender.id !== petWin?.webContents.id) return false;
     bubbleVisible = Boolean(visible);
@@ -1458,7 +1500,7 @@ if (!gotLock) {
     isQuitting = true;
     clearTimeout(boundsTimer);
     clearTimeout(agentIdleTimer);
-    clearInterval(hitTimer);
+    clearTimeout(hitTimer);
     try {
       store?.saveNow();
     } catch {
