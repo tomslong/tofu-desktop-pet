@@ -347,6 +347,7 @@ function applyPref(key, value) {
   const prefs = store.get().prefs;
   if (key === "alwaysOnTop" && petWin && !petWin.isDestroyed()) {
     petWin.setAlwaysOnTop(Boolean(value), "screen-saver");
+    if (!value) petWin.moveTop();
   }
   if (key === "ghost" && petWin && !petWin.isDestroyed()) {
     lastIgnore = null;
@@ -836,10 +837,7 @@ function createPetWindow() {
   petWin.loadFile(path.join(ROOT, "src", "pet.html"));
   petWin.once("ready-to-show", () => {
     if (!petWin || petWin.isDestroyed()) return;
-    petWin.showInactive();
-    lastIgnore = null;
-    updateMouseIgnore(true);
-    startHitPolling();
+    showPet();
     if (DEVTOOLS) petWin.webContents.openDevTools({ mode: "detach" });
   });
   petWin.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
@@ -867,7 +865,16 @@ function showPet() {
   }
   if (petWin.isMinimized()) petWin.restore();
   petWin.showInactive();
-  petWin.setAlwaysOnTop(Boolean(store.get().prefs.alwaysOnTop), "screen-saver");
+  const pinned = Boolean(store.get().prefs.alwaysOnTop);
+  petWin.setAlwaysOnTop(pinned, "screen-saver");
+  // moveTop() alone does not reliably beat the foreground window on Windows.
+  // Brush the topmost band, then drop back so the pet sits at the top of the
+  // normal z-order: visible now, but still coverable by the next active window.
+  if (!pinned) {
+    petWin.setAlwaysOnTop(true, "screen-saver");
+    petWin.moveTop();
+    petWin.setAlwaysOnTop(false);
+  }
   lastIgnore = null;
   updateMouseIgnore(true);
   startHitPolling();
@@ -880,8 +887,18 @@ function hidePet() {
 }
 
 function togglePet() {
-  if (petWin && !petWin.isDestroyed() && petWin.isVisible()) hidePet();
-  else showPet();
+  if (!petWin || petWin.isDestroyed() || !petWin.isVisible()) {
+    showPet();
+    return;
+  }
+  // When "always on top" is off, Electron still reports the buried window as
+  // visible. Recall it to the front instead of hiding it, otherwise the first
+  // tray click / shortcut press looks like it does nothing.
+  if (!store.get().prefs.alwaysOnTop) {
+    showPet();
+    return;
+  }
+  hidePet();
 }
 
 function resetPosition() {
@@ -949,8 +966,7 @@ function createSettingsWindow() {
   });
   settingsWin.once("ready-to-show", () => {
     if (!settingsWin || settingsWin.isDestroyed()) return;
-    settingsWin.show();
-    settingsWin.focus();
+    presentSettingsWindow(settingsWin);
     if (DEVTOOLS) settingsWin.webContents.openDevTools({ mode: "detach" });
   });
   settingsWin.on("close", (event) => {
@@ -966,29 +982,40 @@ function createSettingsWindow() {
   return settingsWin;
 }
 
+function presentSettingsWindow(win) {
+  if (!win || win.isDestroyed()) return;
+  if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
+  win.show();
+  win.moveTop();
+  win.focus();
+  if (process.platform === "win32") {
+    // A minimized/restored window often cannot take focus from a background
+    // process with SetForegroundWindow alone. A brief topmost pulse reliably
+    // pops the panel above the active window; the previous topmost state is
+    // restored immediately so it still behaves like a regular window.
+    const pinned = win.isAlwaysOnTop();
+    win.setAlwaysOnTop(true, "screen-saver");
+    win.moveTop();
+    win.focus();
+    win.setAlwaysOnTop(pinned, "screen-saver");
+    win.moveTop();
+    win.focus();
+  }
+  updateTray();
+}
+
 function openSettings() {
   if (store.get().firstRun) {
     store.get().firstRun = false;
     store.save();
   }
   const win = createSettingsWindow();
-  if (!win.isVisible()) {
-    if (win.webContents.isLoading()) {
-      win.once("ready-to-show", () => {
-        if (!win.isDestroyed()) {
-          win.show();
-          win.focus();
-        }
-      });
-    } else {
-      win.show();
-      win.focus();
-    }
+  if (win.webContents.isLoading()) {
+    // createSettingsWindow() presents the window from its ready-to-show handler.
   } else {
-    if (win.isMinimized()) win.restore();
-    win.focus();
+    presentSettingsWindow(win);
   }
-  updateTray();
 }
 
 function closeSettings() {
@@ -1033,7 +1060,7 @@ function buildTrayMenu() {
     {
       label: visible ? "隐藏 Tofu" : "显示 Tofu",
       accelerator: "CommandOrControl+Alt+P",
-      click: togglePet,
+      click: visible ? hidePet : showPet,
     },
     { label: "投喂一块小饼干", click: () => sendCareCommand("feed") },
     { label: "摸摸它", click: () => sendCareCommand("pet") },
@@ -1186,7 +1213,10 @@ function registerShortcuts() {
   ];
   for (const [accelerator, handler] of shortcuts) {
     try {
-      if (!globalShortcut.isRegistered(accelerator)) globalShortcut.register(accelerator, handler);
+      if (globalShortcut.isRegistered(accelerator)) continue;
+      if (!globalShortcut.register(accelerator, handler)) {
+        log(`[tofu] shortcut unavailable: ${accelerator}`);
+      }
     } catch (error) {
       console.error("[tofu] shortcut:", accelerator, error.message);
     }
@@ -1353,9 +1383,12 @@ if (!gotLock) {
     if (!petWin) createPetWindow();
     showPet();
     sendCommand({ action: "bubble", text: "我在这儿。" });
-    if (settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible()) {
-      settingsWin.show();
-      settingsWin.focus();
+    if (
+      settingsWin &&
+      !settingsWin.isDestroyed() &&
+      (settingsWin.isVisible() || settingsWin.isMinimized())
+    ) {
+      presentSettingsWindow(settingsWin);
     }
   });
 

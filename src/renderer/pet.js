@@ -84,6 +84,7 @@ const engine = new PetEngine(els.canvas, {
 });
 const audio = new PetAudio(prefs.sound);
 
+const WAKE_MS = 60 * 1000;
 let dragging = false;
 let dragStart = null;
 let dragMoved = false;
@@ -91,6 +92,7 @@ let tapTimer = 0;
 let lastTap = 0;
 let transient = null;
 let idleAt = Date.now();
+let wakeUntil = 0;
 let lastBubbleAt = 0;
 let agent = {
   active: false,
@@ -108,6 +110,17 @@ const bubble = {
   text: "",
   shift: 0,
 };
+
+function noteInteraction(ms = WAKE_MS) {
+  const now = Date.now();
+  idleAt = now;
+  wakeUntil = Math.max(wakeUntil, now + ms);
+}
+
+function setIgnoreMouse(ignore) {
+  const pending = api.setIgnoreMouse?.(ignore);
+  pending?.catch?.(() => {});
+}
 
 function setBubbleShift(value) {
   const next = Math.max(0, Math.round(value));
@@ -338,8 +351,13 @@ function syncState(now = performance.now()) {
       agent.active = false;
       next = "idle";
     }
-  } else if (care.energy <= 12 || Date.now() - idleAt > 7 * 60 * 1000) {
-    next = "sleeping";
+  } else {
+    const nowMs = Date.now();
+    // Low energy makes the cat sleepy, but a recent pat/feed/drag must wake it
+    // for a while instead of letting it fall straight back asleep.
+    const lowEnergySleep = care.energy <= 12 && nowMs >= wakeUntil && nowMs - idleAt > WAKE_MS;
+    const longIdle = nowMs - idleAt > 7 * 60 * 1000;
+    if (lowEnergySleep || longIdle) next = "sleeping";
   }
 
   if (engine.state !== next) engine.setState(next, transient?.until ? transient.until - now : 0);
@@ -348,6 +366,7 @@ function syncState(now = performance.now()) {
 
 async function doCare(action) {
   audio.unlock();
+  noteInteraction();
   if (action === "pet") {
     const result = await api.care("pet").catch(() => null);
     if (!result) return;
@@ -414,21 +433,31 @@ function handleTap() {
 }
 
 function endDrag() {
-  if (!dragStart) return;
+  if (!dragStart) {
+    if (dragging) {
+      setDragging(false);
+      api.dragEnd().catch?.(() => {});
+    }
+    dragMoved = false;
+    return;
+  }
+  const moved = dragMoved;
   dragStart = null;
+  dragMoved = false;
   api.dragEnd().catch?.(() => {});
-  if (dragMoved) {
-    setDragging(false);
-    idleAt = Date.now();
+  if (dragging) setDragging(false);
+  if (moved) {
+    noteInteraction();
     showBubble("这里视野不错。", { duration: 2600 });
     audio.pop();
   }
-  dragMoved = false;
 }
 
 els.stage.addEventListener("pointerdown", (event) => {
   if (event.button !== 0 || ghost) return;
+  if (dragStart || dragging) endDrag();
   audio.unlock();
+  noteInteraction(10 * 1000);
   dragStart = { x: event.screenX, y: event.screenY, time: Date.now() };
   dragMoved = false;
   els.stage.setPointerCapture?.(event.pointerId);
@@ -468,6 +497,16 @@ els.stage.addEventListener("pointerup", (event) => {
 els.stage.addEventListener("pointercancel", endDrag);
 els.stage.addEventListener("lostpointercapture", () => {
   if (dragStart) endDrag();
+});
+// Fallback when pointer capture is lost mid-drag (for example, the window was
+// moved or focus changed): release the drag even if the stage never sees the
+// pointerup event.
+window.addEventListener("pointerup", (event) => {
+  if (!dragStart) return;
+  endDrag();
+});
+window.addEventListener("pointercancel", () => {
+  if (dragStart || dragging) endDrag();
 });
 els.stage.addEventListener("contextmenu", (event) => {
   event.preventDefault();
@@ -511,7 +550,10 @@ document.addEventListener("keydown", (event) => {
 });
 
 window.addEventListener("blur", () => {
-  if (dragStart) endDrag();
+  if (dragStart || dragging) endDrag();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && (dragStart || dragging)) endDrag();
 });
 
 api.onState((next) => {

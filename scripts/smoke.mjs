@@ -117,6 +117,7 @@ async function checkStore() {
       profile: { name: "Smoke" },
       prefs: { sound: false, size: 2.5 },
       care: { joy: 42 },
+      window: { x: 1478, y: 0 },
     }),
   );
   const store = new Store(file);
@@ -124,6 +125,8 @@ async function checkStore() {
   assert.equal(store.get().prefs.sound, false);
   assert.equal(store.get().prefs.size, 1.2, "stored scale should be clamped to 120%");
   assert.equal(store.get().care.joy, 42);
+  assert.equal(store.get().window.x, 1478, "saved window x should survive loading");
+  assert.equal(store.get().window.y, 0, "saved window y should survive loading");
   assert.equal(store.get().profile.palette, "miso", "defaults should be merged");
   store.get().profile.palette = "taro";
   store.saveNow();
@@ -301,6 +304,22 @@ async function checkBrowser() {
     }));
     assert.equal(afterPat.hidden, false, "bubble should open after petting");
     assert.ok(afterPat.bubble.length > 0, "bubble should contain a message");
+
+    await pet.mouse.click(170, 300, { button: "right" });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(
+      errors.some((message) => /setIgnoreMouse/.test(message)),
+      false,
+      "right-click context menu should not throw",
+    );
+
+    await pet.mouse.move(170, 300);
+    await pet.mouse.down();
+    await pet.mouse.move(150, 320, { steps: 6 });
+    await pet.mouse.up();
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    const afterDrag = await pet.evaluate(() => document.getElementById("dock-status").textContent);
+    assert.notEqual(afterDrag, "wheee…", "drag state should end after pointerup");
 
     const lowBattery = await browser.newPage();
     await lowBattery.goto(`http://127.0.0.1:${port}/src/pet.html?state=sleeping&nobubble=1`, {

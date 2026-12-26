@@ -254,8 +254,8 @@ echo '{"hook_event_name":"PreToolUse","tool_name":"Edit"}' | node bin/tofu-hook.
 
 If that works, the hook configuration path or permission is the issue, not Tofu.
 
-**The pet is behind another always-on-top window**  
-Tofu uses the `screen-saver` always-on-top level when enabled. Some apps also assert topmost; toggle Tofu from the tray to re-raise it.
+**The pet is behind another window**  
+Tofu uses the `screen-saver` always-on-top level when "always on top" is enabled in Settings. If that toggle is off, the pet behaves like a regular window and can be covered by the active app — click the tray icon or press `Ctrl + Alt + P` to recall it to the front. If another app also asserts topmost, re-enable "always on top" or recall Tofu from the tray.
 
 **Uninstall hooks**  
 Remove the entries you added to `.claude/settings.json`. Tofu does not modify agent settings on its own.

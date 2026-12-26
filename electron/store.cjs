@@ -41,6 +41,14 @@ function clone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function canAdopt(defaultValue, incomingValue) {
+  if (incomingValue === null) return defaultValue === null;
+  if (defaultValue === null) {
+    return ["string", "number", "boolean"].includes(typeof incomingValue);
+  }
+  return typeof incomingValue === typeof defaultValue;
+}
+
 function merge(base, incoming) {
   const out = clone(base);
   if (!isPlainObject(incoming)) return out;
@@ -48,10 +56,7 @@ function merge(base, incoming) {
     if (!(key in incoming)) continue;
     if (isPlainObject(out[key])) {
       out[key] = merge(out[key], incoming[key]);
-    } else if (
-      typeof incoming[key] === typeof out[key] ||
-      (incoming[key] === null && out[key] === null)
-    ) {
+    } else if (canAdopt(out[key], incoming[key])) {
       out[key] = incoming[key];
     }
   }
